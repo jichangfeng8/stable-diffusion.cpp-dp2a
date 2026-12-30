@@ -63,3 +63,19 @@ GGML_CUDA_I8_DISABLE_DP2A=1 ./build-dp2a/bin/sd-cli [your usual arguments]
 Compare end-to-end generation time and, where possible, the INT8 GEMM kernel
 time separately. DP2A correctness does not by itself guarantee a faster full
 image-generation workload.
+
+## SageAttention INT8 mode on SM75
+
+SageAttention has a separate INT8 attention implementation that uses SM75 MMA
+instructions (Tensor Core operations); it is not the DP2A GEMM path above.
+Some SM75 products, including CMP 30HX, do not have Tensor Cores. If SageAttention
+INT8 mode is explicitly requested on such a GPU, disable that path so the graph
+can fall back to the regular attention implementation:
+
+```bash
+GGML_CUDA_DISABLE_SAGE_INT8=1 ./build-dp2a/bin/sd-cli [your usual arguments]
+```
+
+This switch only disables SageAttention's INT8/MMA implementation. It does not
+disable the DP2A INT8 GEMM kernels. SageAttention's automatic mode on this
+source tree selects its FP16 path on SM75.

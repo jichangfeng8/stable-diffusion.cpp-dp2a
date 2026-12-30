@@ -88,6 +88,17 @@ namespace sd_cuda {
         return problem;
     }
 
+    // SageAttention's INT8 mode uses SM75 MMA instructions. Some SM75
+    // products (including CMP 30HX) do not contain Tensor Cores, so allow
+    // users to disable this separate path and fall back to the regular attention kernel.
+    static bool sage_int8_enabled() {
+        static const bool enabled = [] {
+            const char* value = std::getenv("GGML_CUDA_DISABLE_SAGE_INT8");
+            return !(value && std::atoi(value) != 0);
+        }();
+        return enabled;
+    }
+
     static bool sage_supports(ggml_backend_dev_t, const ggml_tensor* op, void* user_data) {
         const auto& device = *static_cast<const SageDevice*>(user_data);
         SDSageAttentionParams params;
@@ -98,9 +109,9 @@ namespace sd_cuda {
         const auto* k   = op->src[1];
         const auto* v   = op->src[2];
         if (mode == GGML_SAGE_ATTN_INT8) {
-            // The SM75 path splits each m16n8k32 INT8 MMA into four m8n8k16 instructions.
-            // The kernel takes row maxima on raw QK sums, which needs a positive softmax scale.
-            if (device.cc < 75 || device.compiled_cc < 75 || q->ne[0] > 256 || !(params.scale > 0.0f))
+            // This separate SageAttention path uses Tensor Core MMA, not the DP2A kernels.
+            // Disable it explicitly on SM75 products without Tensor Cores.
+            if (!sage_int8_enabled() || device.cc < 75 || device.compiled_cc < 75 || q->ne[0] > 256 || !(params.scale > 0.0f))
                 return false;
         } else {
             if (device.cc < 80 || device.compiled_cc < 80 || op->src[3] || q->ne[0] > 128)
