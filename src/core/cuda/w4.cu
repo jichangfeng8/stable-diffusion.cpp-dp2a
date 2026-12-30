@@ -60,7 +60,7 @@ namespace SD_CUDA_NAMESPACE {
 #define MUL_MAT_W4_SLOTS (4 * MUL_MAT_W4_GPS)
 #define MUL_MAT_W4_OUT (MUL_MAT_W4_BLOCK * 4)
 
-        static __global__ void __launch_bounds__(MUL_MAT_W4_BLOCK* MUL_MAT_W4_BLOCK) mul_mat_w4a4_convrot_dp4a(
+        static __global__ void __launch_bounds__(MUL_MAT_W4_BLOCK* MUL_MAT_W4_BLOCK) mul_mat_w4a4_convrot_i8_dot(
             const char* __restrict__ w,
             const char* __restrict__ x,
             int* __restrict__ y,
@@ -351,7 +351,7 @@ namespace SD_CUDA_NAMESPACE {
 #endif
             {
                 auto* accum = reinterpret_cast<int32_t*>(scratch + (alias ? ggml_nelements(dst) : 0));
-                mul_mat_w4a4_convrot_dp4a<<<grid, block, 0, stream>>>(w, x, accum, uint32_t(n), uint32_t(rows), uint32_t(k / 2));
+                mul_mat_w4a4_convrot_i8_dot<<<grid, block, 0, stream>>>(w, x, accum, uint32_t(n), uint32_t(rows), uint32_t(k / 2));
                 if (cuda_last_error() != cuda_success)
                     return GGML_STATUS_FAILED;
                 dequantize<<<unsigned((n * rows + 255) / 256), 256, 0, stream>>>(accum, xs, ws, bias, output, n, n * rows);

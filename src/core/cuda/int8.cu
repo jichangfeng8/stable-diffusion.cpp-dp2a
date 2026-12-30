@@ -24,6 +24,26 @@ namespace SD_CUDA_NAMESPACE {
         using i8::blas_supported;
         using i8::warp_reduce_max;
 
+#if !defined(SD_CUDA_VENDOR_HIP) && !defined(SD_CUDA_VENDOR_MUSA)
+        // On SM75, select the custom DP2A kernel instead of routing INT8 GEMM
+        // through cuBLAS. Set GGML_CUDA_I8_DISABLE_DP2A=1 to restore cuBLAS.
+        static bool sm75_dp2a_enabled(int device) {
+            static const bool disabled = [] {
+                const char* value = std::getenv("GGML_CUDA_I8_DISABLE_DP2A");
+                return value && std::atoi(value) != 0;
+            }();
+            if (disabled || device < 0)
+                return false;
+            cudaDeviceProp properties = {};
+            return cudaGetDeviceProperties(&properties, device) == cudaSuccess &&
+                   properties.major == 7 && properties.minor == 5;
+        }
+#else
+        static bool sm75_dp2a_enabled(int) {
+            return false;
+        }
+#endif
+
         static __global__ void quantize_rowwise_i8_cuda(const float* src, int8_t* dst, float* scales, int64_t k, int64_t rows) {
             const int64_t row = blockIdx.x;
             const int tid     = threadIdx.x;
@@ -454,10 +474,21 @@ namespace SD_CUDA_NAMESPACE {
                         __syncthreads();
 #pragma unroll
                         for (int i = 0; i < slice; ++i) {
+#if !defined(SD_CUDA_VENDOR_HIP) && !defined(SD_CUDA_VENDOR_MUSA) && defined(__CUDA_ARCH__) && (__CUDA_ARCH__ == 750)
+                            // Each weight word is consumed by two activation rows.
+                            // Pack it once, then reuse the two DP2A operands.
+                            const auto w0 = cuda_pack_i8x4_dp2a(w_tile[lx][i]);
+                            const auto w1 = cuda_pack_i8x4_dp2a(w_tile[lx + 16][i]);
+                            sum[0][0] = cuda_dot_i8x4_dp2a(w0, x_tile[ly][i], sum[0][0]);
+                            sum[0][1] = cuda_dot_i8x4_dp2a(w1, x_tile[ly][i], sum[0][1]);
+                            sum[1][0] = cuda_dot_i8x4_dp2a(w0, x_tile[ly + 16][i], sum[1][0]);
+                            sum[1][1] = cuda_dot_i8x4_dp2a(w1, x_tile[ly + 16][i], sum[1][1]);
+#else
                             sum[0][0] = cuda_dot_i8x4(w_tile[lx][i], x_tile[ly][i], sum[0][0]);
                             sum[0][1] = cuda_dot_i8x4(w_tile[lx + 16][i], x_tile[ly][i], sum[0][1]);
                             sum[1][0] = cuda_dot_i8x4(w_tile[lx][i], x_tile[ly + 16][i], sum[1][0]);
                             sum[1][1] = cuda_dot_i8x4(w_tile[lx + 16][i], x_tile[ly + 16][i], sum[1][1]);
+#endif
                         }
                         __syncthreads();
                     }
@@ -1022,7 +1053,7 @@ namespace SD_CUDA_NAMESPACE {
             }
 #endif
             if (mat) {
-                p->use_blas = blas_supported(device, p->device, p->n);
+                p->use_blas = blas_supported(device, p->device, p->n) && !sm75_dp2a_enabled(p->device.device);
                 p->quant    = reserve(total, op.input->type == GGML_TYPE_F32 || (!op.packed && p->rows != p->padded) ? size_t(p->k) * p->padded : 0);
                 p->scales   = reserve(total, op.input->type == GGML_TYPE_F32 ? size_t(p->rows) * sizeof(float) : 0);
 #ifdef SD_CUDA_I8_CUTLASS

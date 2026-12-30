@@ -23,12 +23,42 @@ namespace SD_CUDA_NAMESPACE {
     // Portable launch bound for grid.y and grid.z.
     constexpr int max_grid_yz = 65535;
 
+#if !defined(SD_CUDA_VENDOR_HIP) && !defined(SD_CUDA_VENDOR_MUSA) && defined(__CUDA_ARCH__) && (__CUDA_ARCH__ == 750)
+    // SM75 DP2A path: turn four signed bytes into two sign-extended int16 pairs.
+    // The packed values are reusable across multiple activation vectors.
+    struct cuda_i8x4_dp2a {
+        int lo;
+        int hi;
+    };
+
+    static __device__ __forceinline__ cuda_i8x4_dp2a cuda_pack_i8x4_dp2a(int32_t value) {
+        cuda_i8x4_dp2a packed;
+        // PRMT sign-extends byte 0/1 and byte 2/3 into two signed 16-bit lanes.
+        asm volatile("prmt.b32 %0, %1, 0, 0x9180;" : "=r"(packed.lo) : "r"(value));
+        asm volatile("prmt.b32 %0, %1, 0, 0xB3A2;" : "=r"(packed.hi) : "r"(value));
+        return packed;
+    }
+
+    static __device__ __forceinline__ int32_t cuda_dot_i8x4_dp2a(const cuda_i8x4_dp2a& a, int32_t b, int32_t acc) {
+        int32_t result = acc;
+        asm volatile("dp2a.lo.s32.s32 %0, %1, %2, %0;"
+                     : "+r"(result) : "r"(a.lo), "r"(b));
+        asm volatile("dp2a.hi.s32.s32 %0, %1, %2, %0;"
+                     : "+r"(result) : "r"(a.hi), "r"(b));
+        return result;
+    }
+#endif
+
+
     static __device__ __forceinline__ int32_t cuda_dot_i8x4(int32_t a, int32_t b, int32_t acc) {
 #if defined(SD_CUDA_VENDOR_HIP) && (defined(__gfx1100__) || defined(__gfx1101__) || defined(__gfx1102__) || defined(__gfx1103__) || defined(__gfx1150__) || defined(__gfx1151__) || defined(__gfx1200__) || defined(__gfx1201__))
         return __builtin_amdgcn_sudot4(true, a, true, b, acc, false);
 #elif defined(SD_CUDA_VENDOR_HIP) && (defined(__gfx1030__) || defined(__gfx1031__) || defined(__gfx1032__) || defined(__gfx1033__) || defined(__gfx1034__) || defined(__gfx1035__) || defined(__gfx1036__) || defined(__gfx906__) || defined(__gfx908__) || defined(__gfx90a__) || defined(__gfx942__))
         return __builtin_amdgcn_sdot4(a, b, acc, false);
-#elif defined(SD_CUDA_VENDOR_MUSA) || (!defined(SD_CUDA_VENDOR_HIP) && __CUDA_ARCH__ >= 610)
+#elif !defined(SD_CUDA_VENDOR_HIP) && !defined(SD_CUDA_VENDOR_MUSA) && defined(__CUDA_ARCH__) && (__CUDA_ARCH__ == 750)
+        const auto packed = cuda_pack_i8x4_dp2a(a);
+        return cuda_dot_i8x4_dp2a(packed, b, acc);
+#elif defined(SD_CUDA_VENDOR_MUSA) || (!defined(SD_CUDA_VENDOR_HIP) && defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 610)
         return __dp4a(a, b, acc);
 #else
         uint32_t sum   = uint32_t(acc);
